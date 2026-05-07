@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/connectionFragment"
+        android:icon="@android:drawable/stat_sys_data_bluetooth"
+        android:title="Connect" />
+    <item
+        android:id="@+id/musicFragment"
+        android:icon="@android:drawable/ic_media_play"
+        android:title="Music" />
+    <item
+        android:id="@+id/analyticsFragment"
+        android:icon="@android:drawable/ic_menu_info_details"
+        android:title="Analytics" />
+    <item
+        android:id="@+id/settingsFragment"
+        android:icon="@android:drawable/ic_menu_preferences"
+        android:title="Settings" />
+</menu>

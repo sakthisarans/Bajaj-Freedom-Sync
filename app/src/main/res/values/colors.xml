@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#00D1FF</color> <!-- Electric Teal -->
+    <color name="primaryContainer">#003544</color>
+    <color name="onPrimary">#FFFFFF</color>
+    
+    <color name="secondary">#00A3FF</color> <!-- Bajaj Blueish -->
+    <color name="secondaryContainer">#002B44</color>
+    
+    <color name="background">#0E1116</color>
+    <color name="surface">#1A1D23</color>
+    <color name="onSurface">#E1E2E6</color>
+    <color name="onSurfaceVariant">#C1C7CE</color>
+    
+    <color name="text_primary">#E1E2E6</color>
+    <color name="text_secondary">#C1C7CE</color>
+    
+    <color name="error">#FFB4AB</color>
+</resources>

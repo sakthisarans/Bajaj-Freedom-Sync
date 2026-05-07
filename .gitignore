@@ -1,0 +1,49 @@
+# Built artifacts
+bin/
+gen/
+out/
+build/
+.gradle/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# Gradle
+.gradle/
+build/
+
+# Kotlin
+*.kotlin_module
+
+# Device-specific files
+*.apk
+*.ap_
+*.dex
+*.class
+
+# Log files
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Backup files
+*.bak
+*.swp
+*~
+
+# Antigravity/AI Metadata (Optional but recommended)
+.gemini/
+.antigravity/
+knowledge/
+brain/
+artifacts/
+scratch/
