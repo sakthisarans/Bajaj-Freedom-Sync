@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">Freedom</string>
+    <string name="navigation_tab">Navigate</string>
+    <string name="navigation_title">Plan your ride</string>
+    <string name="navigation_subtitle">Start turn-by-turn directions with Google Maps.</string>
+    <string name="navigation_destination_hint">Destination</string>
+    <string name="navigation_helper">Driving directions open in Google Maps. Your ride guidance over BLE remains active.</string>
+    <string name="navigation_start_button">START NAVIGATION</string>
+    <string name="navigation_destination_required">Enter a destination to continue.</string>
+    <string name="navigation_maps_unavailable">Google Maps isn’t available. Install or enable it, then try again.</string>
 </resources>

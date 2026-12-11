@@ -6,6 +6,12 @@
     app:startDestination="@id/connectionFragment">
 
     <fragment
+        android:id="@+id/navigationFragment"
+        android:name="com.sakthisaran.freedon.ui.NavigationFragment"
+        android:label="@string/navigation_tab"
+        tools:layout="@layout/fragment_navigation" />
+
+    <fragment
         android:id="@+id/connectionFragment"
         android:name="com.sakthisaran.freedon.ui.ConnectionFragment"
         android:label="Connect"

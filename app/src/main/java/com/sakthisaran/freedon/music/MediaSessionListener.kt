@@ -8,6 +8,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.sakthisaran.freedon.enums.music.PlayStatus
 import com.sakthisaran.freedon.interfaces.MusicCallback
 import com.sakthisaran.freedon.ble.GlobalVar
@@ -31,6 +32,9 @@ class MediaSessionListener(private val context: Context, private val musicCallba
             state?.let {
                 val status = if (it.state == PlaybackState.STATE_PLAYING) PlayStatus.PLAY else PlayStatus.PAUSED
                 musicCallback.onPlaybackStateChange(status)
+                mController?.let { controller ->
+                    musicCallback.onCurrentPositionChange(0, currentPosition(controller, it))
+                }
             }
         }
 
@@ -91,12 +95,29 @@ class MediaSessionListener(private val context: Context, private val musicCallba
         scheduler?.shutdownNow()
         scheduler = Executors.newSingleThreadScheduledExecutor()
         scheduler?.scheduleAtFixedRate({
-            mController?.playbackState?.let { state ->
-                if (state.state == PlaybackState.STATE_PLAYING) {
-                    musicCallback.onCurrentPositionChange(0, state.position)
+            val controller = mController
+            if (controller != null) {
+                val state = controller.playbackState
+                if (state?.state == PlaybackState.STATE_PLAYING) {
+                    musicCallback.onCurrentPositionChange(0, currentPosition(controller, state))
                 }
             }
         }, 0, 1000, TimeUnit.MILLISECONDS)
+    }
+
+    private fun currentPosition(controller: MediaController, state: PlaybackState): Long {
+        val position = state.position.coerceAtLeast(0L)
+        val updatedAt = state.lastPositionUpdateTime
+        val projectedPosition = if (state.state == PlaybackState.STATE_PLAYING && updatedAt > 0L) {
+            val elapsed = (SystemClock.elapsedRealtime() - updatedAt).coerceAtLeast(0L)
+            (position.toDouble() + elapsed * state.playbackSpeed).toLong().coerceAtLeast(0L)
+        } else {
+            position
+        }
+        val duration = controller.metadata
+            ?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)
+            ?: 0L
+        return if (duration > 0L) projectedPosition.coerceAtMost(duration) else projectedPosition
     }
 
     private fun stopTimer() {

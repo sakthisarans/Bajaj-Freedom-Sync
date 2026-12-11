@@ -32,6 +32,7 @@ import com.sakthisaran.freedon.receivers.PhoneCallReceiver
 import com.sakthisaran.freedon.receivers.SmsReceiver
 import com.sakthisaran.freedon.utils.CallFrame
 import com.sakthisaran.freedon.utils.PhoneUtil
+import androidx.core.content.ContextCompat
 import timber.log.Timber
 import java.util.Timer
 import java.util.TimerTask
@@ -61,6 +62,17 @@ object BleFeatures {
 
     fun init(ctx: Context) {
         this.context = ctx.applicationContext
+        val hasBluetoothPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_SCAN) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (!hasBluetoothPermissions) {
+            Timber.w("Bluetooth permissions are not granted; BLE service was not started")
+            return
+        }
+
         if (controls == null) {
             controls = Controls(context)
         }
@@ -72,7 +84,11 @@ object BleFeatures {
         val intent = Intent(context, BleService::class.java).apply {
             action = BleService.ACTION_START_BLE
         }
-        context.startService(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(context, intent)
+        } else {
+            context.startService(intent)
+        }
         
         registerReceivers(context)
         startBatteryTimer(context)

@@ -1,11 +1,10 @@
 package com.sakthisaran.freedon.ble
 
+import android.app.ActivityManager
 import android.content.Context
 import android.media.AudioManager
 import android.os.Build
 import android.telecom.TelecomManager
-import android.util.Log
-import androidx.core.content.ContextCompat
 import com.sakthisaran.freedon.enums.CallState
 import com.sakthisaran.freedon.utils.SmsUtil
 import com.sakthisaran.freedon.utils.Util
@@ -57,11 +56,15 @@ class Controls(private val context: Context) {
         controlCount++
 
         if (volIn != GlobalVar.volumeToSet) {
-            GlobalVar.volumeToSet = volIn
-            GlobalVar.volumeToSetAck = volIn
-            setVolume(volIn)
-            // Immediate ACK to bike to prevent snap-back
-            BleService.sendStatusUpdate()
+            if (volIn == 0 && GlobalVar.volumeToSet > 1) {
+                Timber.d("Ignoring legacy CONTROL volume=0 pulse")
+            } else {
+                GlobalVar.volumeToSet = volIn
+                GlobalVar.volumeToSetAck = volIn
+                setVolume(volIn)
+                // Immediate ACK to bike to prevent snap-back
+                BleService.sendStatusUpdate()
+            }
         }
 
         if (callAcc.toInt() != GlobalVar.callAccept) {
@@ -159,18 +162,43 @@ class Controls(private val context: Context) {
     }
 
     private fun setVolume(level: Int) {
-        val streamType = if (context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED && telecomManager?.isInCall == true) {
-            AudioManager.STREAM_VOICE_CALL
-        } else {
-            AudioManager.STREAM_MUSIC
+        try {
+            val inCall = context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED && telecomManager?.isInCall == true
+            val streamType = if (inCall) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+            val maxVol = audioManager.getStreamMaxVolume(streamType)
+            if (maxVol <= 0) {
+                Timber.w("Skipping volume update: stream $streamType has no volume levels")
+                return
+            }
+
+            val bikeVolume = level.coerceIn(0, 10)
+            val targetVol = (bikeVolume * maxVol / 10.0 + 0.5).toInt().coerceIn(0, maxVol)
+            val flags = if (isAppProcessForeground()) AudioManager.FLAG_SHOW_UI else 0
+            audioManager.setStreamVolume(streamType, targetVol, flags)
+            if (flags != 0 && audioManager.getStreamVolume(streamType) != targetVol) {
+                audioManager.setStreamVolume(streamType, targetVol, 0)
+            }
+
+            GlobalVar.currentVolume = bikeVolume
+            Timber.d("Setting volume for stream $streamType to $targetVol/$maxVol (bike level $bikeVolume/10)")
+        } catch (e: Exception) {
+            Timber.e(e, "Error setting volume to bike level $level")
         }
-        val maxVol = audioManager.getStreamMaxVolume(streamType)
-        // Bike uses 0-15 range. Scale accordingly.
-        val targetVol = Math.round(level.toDouble() * (maxVol.toDouble() / 15.0)).toInt()
-        
-        GlobalVar.currentVolume = level
-        audioManager.setStreamVolume(streamType, targetVol, AudioManager.FLAG_SHOW_UI)
-        Timber.d("Setting volume for stream $streamType to $targetVol (scale level $level)")
+    }
+
+    private fun isAppProcessForeground(): Boolean {
+        return try {
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return false
+            activityManager.runningAppProcesses?.any { process ->
+                process.processName == context.packageName &&
+                    process.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+            } == true
+        } catch (e: Exception) {
+            Timber.w(e, "Unable to determine app foreground state for volume update")
+            false
+        }
     }
 
     @android.annotation.SuppressLint("MissingPermission")

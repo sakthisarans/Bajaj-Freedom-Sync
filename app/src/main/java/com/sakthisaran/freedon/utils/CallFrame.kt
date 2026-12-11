@@ -124,8 +124,7 @@ object CallFrame {
 
     private fun getStatusByteZero(): Int {
         val headset = if (GlobalVar.isHeadsetConnected) 1 else 0
-        // Removed 0xC0 mask to match bike's raw volume reporting
-        return (headset shl 4) or (GlobalVar.currentVolume and 0x0F)
+        return 0xC0 or (headset shl 4) or (GlobalVar.currentVolume and 0x0F)
     }
 
     private fun getStatusByteOne(): Int {

@@ -110,7 +110,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         private fun processNextOp(gatt: BluetoothGatt) {
             mainHandler.post {
                 synchronized(gattOpQueue) {
-                    if (isGattBusy || gattOpQueue.isEmpty()) return@post
+                    if (gatt !== mBluetoothGatt || isGattBusy || gattOpQueue.isEmpty()) return@post
                     
                     // Safety: Ensure at least 80ms between GATT calls for fragile bike hardware
                     val now = System.currentTimeMillis()
@@ -193,6 +193,12 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     private var mHandler: Handler = Handler(Looper.getMainLooper())
     
     private var shouldConnect = true
+    private val reconnectBackoffMs = longArrayOf(1500, 2500, 4000, 6000, 8000)
+    private var reconnectAttempt = 0
+    private var pendingReconnectRunnable: Runnable? = null
+    private var scanTimeoutRunnable: Runnable? = null
+    private var connectionReadyRunnable: Runnable? = null
+    private var isScanning = false
     private var isSecondCall = false
     private var resetQueueTimer = 2
     private var readFlag = false
@@ -205,54 +211,44 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     private val mGattCallback = object : BluetoothGattCallback() {
         @android.annotation.SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                Timber.d("Connected to GATT server.")
-                
-                gatt.discoverServices()
-                
-                // Original app waits 1200ms before starting heartbeat
-                mHandler.postDelayed({
-                    GlobalVar.isBlueToothConnected = true
-                    BleFeatures.connectionCallback?.onStateChange(true)
-                    startControlsTimer()
-                }, 1200)
+            if (gatt !== mBluetoothGatt) {
+                Timber.w("Ignoring callback from stale GATT connection")
+                return
+            }
 
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                Timber.d("Disconnected from GATT server.")
-                GlobalVar.isBlueToothConnected = false
-                GlobalVar.isMTUIncreased = false
-                BleFeatures.connectionCallback?.onStateChange(false)
-                BleFeatures.resetSavedValues()
-                
-                // CRITICAL: Clear unified queue on disconnect
-                synchronized(gattOpQueue) {
-                    gattOpQueue.clear()
-                    isGattBusy = false
+            Timber.i("GATT state changed: status=$status state=$newState")
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                cancelPendingReconnect()
+                if (!gatt.discoverServices()) {
+                    handleGattDrop(gatt, "discoverServices rejected")
                 }
-                
-                if (shouldConnect && GlobalVar.bleDeviceAddress.isNotEmpty()) {
-                    startAutoConnect(GlobalVar.bleDeviceAddress)
-                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                handleGattDrop(gatt, "connection state=$newState status=$status")
             }
         }
 
         @android.annotation.SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (gatt !== mBluetoothGatt) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 mapGattServices(gatt.services)
                 gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 gatt.requestMtu(256)
+                scheduleConnectionReady(gatt)
+            } else {
+                handleGattDrop(gatt, "service discovery status=$status")
             }
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
+            if (gatt === mBluetoothGatt && status == BluetoothGatt.GATT_SUCCESS) {
                 Timber.d("MTU changed to $mtu")
                 GlobalVar.isMTUIncreased = true
             }
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (gatt !== mBluetoothGatt) return
             writeCounter++
             Timber.d("[QUEUE] onCharacteristicWrite FIRED for [${characteristic.uuid}] status=$status size=${gattOpQueue.size}")
             synchronized(gattOpQueue) {
@@ -267,10 +263,12 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         @Suppress("DEPRECATION")
         @Deprecated("Deprecated in Java")
         override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (gatt !== mBluetoothGatt) return
             onCharacteristicRead(gatt, characteristic, characteristic.value ?: byteArrayOf(), status)
         }
 
         override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            if (gatt !== mBluetoothGatt) return
             if (BuildConfig.DEBUG) {
                 Timber.d("[BTCMD] BLE_INBOUND: [${characteristic.uuid}] <- ${Util.bytesToHex(value)}")
             }
@@ -314,12 +312,22 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
                 if (!GlobalVar.isBlueToothConnected) {
                     bluetoothDevice = device
                     if (device.bondState == BluetoothDevice.BOND_BONDED) {
-                        connect(device.address)
+                        if (!connect(device.address)) {
+                            scheduleReconnect("scan connect failed")
+                        }
                     } else {
                         registerReceiver(mPairReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
                         device.createBond()
                     }
                 }
+            }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            Timber.e("BLE scan failed with error $errorCode")
+            scanLeDevice(false)
+            if (GlobalVar.bleDeviceAddress.isNotEmpty()) {
+                scheduleReconnect("scan failed with error $errorCode")
             }
         }
     }
@@ -348,40 +356,48 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.action?.let { action ->
-            when (action) {
-                ACTION_START_BLE -> {
-                    shouldConnect = true
-                    initialize()
-                }
-                ACTION_CONNECT -> {
-                    shouldConnect = true
-                    scanLeDevice(true)
-                }
-                ACTION_DISCONNECT -> {
-                    shouldConnect = false
-                    disconnect()
-                }
-                ACTION_START_FOREGROUND -> {
-                    startForegroundService()
-                }
-                BleFeatures.STOP_SERVICE -> {
-                    shouldConnect = false
-                    disconnect()
-                    stopSelf()
-                }
-                else -> {}
+        when (intent?.action) {
+            ACTION_START_BLE -> {
+                shouldConnect = true
+                cancelPendingReconnect()
+                ensureForeground()
+                initialize()
             }
+            ACTION_CONNECT -> {
+                shouldConnect = true
+                cancelPendingReconnect()
+                ensureForeground()
+                scanLeDevice(true)
+            }
+            ACTION_DISCONNECT -> {
+                shouldConnect = false
+                disconnect()
+            }
+            ACTION_START_FOREGROUND -> {
+                ensureForeground()
+            }
+            BleFeatures.STOP_SERVICE -> {
+                shouldConnect = false
+                disconnect()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            null -> {
+                shouldConnect = true
+                ensureForeground()
+                initialize()
+            }
+            else -> Unit
         }
         return START_STICKY
     }
 
-    private fun startForegroundService() {
+    private fun ensureForeground() {
         createNotificationChannel()
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Freedom Ride Connect")
-            .setContentText("Connected to your vehicle")
+            .setContentText("Maintaining your vehicle connection")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
         
@@ -398,7 +414,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
             val serviceChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Freedom BLE Service Channel",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW
             )
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(serviceChannel)
@@ -411,10 +427,15 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         if (mBluetoothAdapter == null) return false
         
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                Timber.e("Missing BLUETOOTH_SCAN permission")
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                Timber.e("Missing Bluetooth scan/connect permission")
                 return false
             }
+        } else if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Timber.e("Missing location permission required for BLE scanning")
+            return false
         }
         
         scanLeDevice(true)
@@ -425,79 +446,203 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         val scanner = mBluetoothAdapter?.bluetoothLeScanner ?: return
         bluetoothLeScanner = scanner
         if (enable) {
-            mHandler.postDelayed({
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        scanner.stopScan(mLeScanCallback)
-                    }
-                } else {
-                    scanner.stopScan(mLeScanCallback)
-                }
+            cancelScanTimeout()
+            stopScan(scanner)
+            val timeout = Runnable {
+                scanTimeoutRunnable = null
+                stopScan(scanner)
                 BleFeatures.connectionCallback?.onScanning(false)
-                if (!GlobalVar.isBlueToothConnected && GlobalVar.bleDeviceAddress.isNotEmpty()) {
-                    startAutoConnect(GlobalVar.bleDeviceAddress)
+                if (shouldConnect && !GlobalVar.isBlueToothConnected &&
+                    mBluetoothGatt == null && GlobalVar.bleDeviceAddress.isNotEmpty()
+                ) {
+                    scheduleReconnect("scan timeout")
                 }
-            }, 10000)
-            BleFeatures.connectionCallback?.onScanning(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    scanner.startScan(null, ScanSettings.Builder().build(), mLeScanCallback)
-                }
-            } else {
+            }
+            scanTimeoutRunnable = timeout
+            mHandler.postDelayed(timeout, 10000)
+            try {
                 scanner.startScan(null, ScanSettings.Builder().build(), mLeScanCallback)
+                isScanning = true
+                BleFeatures.connectionCallback?.onScanning(true)
+            } catch (e: SecurityException) {
+                Timber.e(e, "Permission denied while starting BLE scan")
+                cancelScanTimeout()
+                BleFeatures.connectionCallback?.onScanning(false)
+            } catch (e: IllegalStateException) {
+                Timber.e(e, "Unable to start BLE scan")
+                cancelScanTimeout()
+                BleFeatures.connectionCallback?.onScanning(false)
             }
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    scanner.stopScan(mLeScanCallback)
-                }
-            } else {
-                scanner.stopScan(mLeScanCallback)
-            }
+            cancelScanTimeout()
+            stopScan(scanner)
             BleFeatures.connectionCallback?.onScanning(false)
         }
     }
 
-    fun connect(address: String): Boolean {
-        val adapter = mBluetoothAdapter ?: return false
-        val device = adapter.getRemoteDevice(address) ?: return false
-        
-        @android.annotation.SuppressLint("MissingPermission")
-        if (address == GlobalVar.bleDeviceAddress && mBluetoothGatt != null) {
-            return mBluetoothGatt?.connect() ?: false
+    private fun stopScan(scanner: BluetoothLeScanner?) {
+        if (!isScanning || scanner == null) return
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                scanner.stopScan(mLeScanCallback)
+            }
+        } catch (e: SecurityException) {
+            Timber.w(e, "Permission denied while stopping BLE scan")
+        } catch (e: IllegalStateException) {
+            Timber.w(e, "BLE scan was already stopped")
+        } finally {
+            isScanning = false
         }
-        
-        mBluetoothGatt = device.connectGatt(this, false, mGattCallback)
-        GlobalVar.bleDeviceAddress = address
-        return true
     }
 
-    fun startAutoConnect(address: String): Boolean {
-        val adapter = mBluetoothAdapter ?: return false
-        val device = adapter.getRemoteDevice(address) ?: return false
-        
-        @android.annotation.SuppressLint("MissingPermission")
-        if (address == GlobalVar.bleDeviceAddress && mBluetoothGatt != null) {
-            mBluetoothGatt?.disconnect()
-            try { Thread.sleep(1000) } catch (e: Exception) {}
+    private fun cancelScanTimeout() {
+        scanTimeoutRunnable?.let { mHandler.removeCallbacks(it) }
+        scanTimeoutRunnable = null
+    }
+
+    private fun cancelPendingReconnect() {
+        pendingReconnectRunnable?.let { mHandler.removeCallbacks(it) }
+        pendingReconnectRunnable = null
+    }
+
+    private fun scheduleReconnect(reason: String) {
+        if (!shouldConnect || GlobalVar.bleDeviceAddress.isBlank() || pendingReconnectRunnable != null) return
+
+        val delay = reconnectBackoffMs[minOf(reconnectAttempt, reconnectBackoffMs.lastIndex)]
+        reconnectAttempt++
+        Timber.w("Scheduling BLE reconnect: reason=$reason attempt=$reconnectAttempt delay=${delay}ms")
+        val reconnect = Runnable {
+            pendingReconnectRunnable = null
+            if (shouldConnect && !GlobalVar.isBlueToothConnected && mBluetoothGatt == null) {
+                openGatt(GlobalVar.bleDeviceAddress)
+            }
         }
-        
-        mBluetoothGatt = device.connectGatt(this, true, mGattCallback)
+        pendingReconnectRunnable = reconnect
+        mHandler.postDelayed(reconnect, delay)
+    }
+
+    private fun openGatt(address: String): Boolean {
+        val adapter = mBluetoothAdapter ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            Timber.e("Missing BLUETOOTH_CONNECT permission")
+            return false
+        }
+        if (!adapter.isEnabled) {
+            Timber.w("Cannot connect while Bluetooth is disabled")
+            scheduleReconnect("Bluetooth disabled")
+            return false
+        }
+
+        return try {
+            val device = adapter.getRemoteDevice(address)
+            GlobalVar.bleDeviceAddress = address
+            val gatt = device.connectGatt(this, false, mGattCallback)
+            if (gatt == null) {
+                Timber.e("connectGatt returned null for $address")
+                scheduleReconnect("connectGatt returned null")
+                false
+            } else {
+                mBluetoothGatt = gatt
+                true
+            }
+        } catch (e: IllegalArgumentException) {
+            Timber.e(e, "Invalid BLE device address: $address")
+            false
+        } catch (e: SecurityException) {
+            Timber.e(e, "Permission denied while connecting to $address")
+            false
+        }
+    }
+
+    private fun handleGattDrop(gatt: BluetoothGatt, reason: String) {
+        if (gatt !== mBluetoothGatt) return
+        Timber.w("BLE GATT dropped: $reason")
+        connectionReadyRunnable?.let { mHandler.removeCallbacks(it) }
+        connectionReadyRunnable = null
+        GlobalVar.isBlueToothConnected = false
+        GlobalVar.isMTUIncreased = false
+        BleFeatures.connectionCallback?.onStateChange(false)
+        BleFeatures.resetSavedValues()
+        readScheduler?.shutdownNow()
+        readScheduler = null
+        synchronized(gattOpQueue) {
+            gattOpQueue.clear()
+            isGattBusy = false
+        }
+        closeGatt(gatt)
+        scheduleReconnect(reason)
+    }
+
+    private fun closeGatt(gatt: BluetoothGatt) {
+        if (mBluetoothGatt === gatt) mBluetoothGatt = null
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                gatt.disconnect()
+            }
+        } catch (e: SecurityException) {
+            Timber.w(e, "Permission denied while disconnecting stale GATT")
+        } catch (e: IllegalStateException) {
+            Timber.w(e, "Unable to disconnect stale GATT")
+        }
+        try {
+            gatt.close()
+        } catch (e: SecurityException) {
+            Timber.w(e, "Permission denied while closing stale GATT")
+        }
+    }
+
+    fun connect(address: String): Boolean {
+        if (address.isBlank()) return false
+        cancelPendingReconnect()
+        reconnectAttempt = 0
+        if (mBluetoothGatt != null && GlobalVar.bleDeviceAddress == address) return true
+        mBluetoothGatt?.let { closeGatt(it) }
         GlobalVar.bleDeviceAddress = address
-        return true
+        return openGatt(address)
     }
 
     fun disconnect() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                mBluetoothGatt?.disconnect()
-            }
-        } else {
-            mBluetoothGatt?.disconnect()
-        }
-        mBluetoothGatt?.close()
-        mBluetoothGatt = null
+        cancelPendingReconnect()
+        cancelScanTimeout()
+        connectionReadyRunnable?.let { mHandler.removeCallbacks(it) }
+        connectionReadyRunnable = null
+        stopBleScan()
+        mBluetoothGatt?.let { closeGatt(it) }
         GlobalVar.isBlueToothConnected = false
+        GlobalVar.isMTUIncreased = false
+        BleFeatures.connectionCallback?.onStateChange(false)
+        BleFeatures.resetSavedValues()
+        readScheduler?.shutdownNow()
+        readScheduler = null
+        synchronized(gattOpQueue) {
+            gattOpQueue.clear()
+            isGattBusy = false
+        }
+    }
+
+    private fun stopBleScan() {
+        cancelScanTimeout()
+        stopScan(bluetoothLeScanner)
+    }
+
+    private fun scheduleConnectionReady(gatt: BluetoothGatt) {
+        connectionReadyRunnable?.let { mHandler.removeCallbacks(it) }
+        val ready = Runnable {
+            if (gatt === mBluetoothGatt && shouldConnect) {
+                reconnectAttempt = 0
+                GlobalVar.isBlueToothConnected = true
+                BleFeatures.connectionCallback?.onStateChange(true)
+                startControlsTimer()
+            }
+        }
+        connectionReadyRunnable = ready
+        mHandler.postDelayed(ready, 1200)
     }
 
     private fun startControlsTimer() {
@@ -559,7 +704,16 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     override fun onBatteryPercentageChange(pct: Int) {}
     override fun onHeadsetConnected() {}
     override fun onHeadsetDisconnected() {}
-    override fun onBluetoothDisconnected() { disconnect() }
+    override fun onBluetoothDisconnected() {
+        val gatt = mBluetoothGatt
+        if (gatt != null) {
+            handleGattDrop(gatt, "Bluetooth transport disconnected")
+        } else {
+            GlobalVar.isBlueToothConnected = false
+            GlobalVar.isMTUIncreased = false
+            if (shouldConnect) scheduleReconnect("Bluetooth transport disconnected")
+        }
+    }
     
     override fun onSmsReceived(context: Context, number: String) {
         if (GlobalVar.isBlueToothConnected) {
@@ -645,10 +799,13 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     }
 
     override fun onNavigationProgress(maneuver: Int, distanceToTurn: Int, distanceLeft: Double, etaSeconds: Int, instruction: String) {
-        // This will be used by our Google Maps parser
-        val distShort = distanceToTurn.coerceAtMost(65535).toShort()
-        val totalDistShort = (distanceLeft * 10).toInt().coerceAtMost(65535).toShort()
-        val frame = CallFrame.tbtInfo(1, maneuver, 0, 0, distShort, 0, 0, totalDistShort, DistanceUnits.KM.value, 0, instruction)
+        val frame = if (maneuver == com.sakthisaran.freedon.enums.PrimaryTurns.DESTINATION_REACHED.value) {
+            CallFrame.tbtInfo(0, 0, 0, 0, 0.toShort(), 0, 0, 0.toShort(), DistanceUnits.KM.value, 0, "")
+        } else {
+            val distShort = distanceToTurn.coerceAtMost(65535).toShort()
+            val totalDistShort = (distanceLeft * 10).toInt().coerceAtMost(65535).toShort()
+            CallFrame.tbtInfo(1, maneuver, 0, 0, distShort, 0, 0, totalDistShort, DistanceUnits.KM.value, 0, instruction)
+        }
         GlobalVar.TBT_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
     }
 
@@ -683,9 +840,9 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         GlobalVar.currentMusicDuration = if (position < 1000) 0 else (position / 1000).toInt()
         val totalDuration = if (GlobalVar.currentMusicTotalDuration == 0) GlobalVar.inbuiltMusicTotalDuration else GlobalVar.currentMusicTotalDuration
         Timber.d("Music Progress: ${GlobalVar.currentMusicDuration}/$totalDuration")
-        // Throttle progress writes to once per 5s — avoid flooding queue every 1s tick
-        val now = System.currentTimeMillis()
-        if (now - lastProgressWriteMs >= 5000) {
+        // The reference updates playback progress once per second.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastProgressWriteMs >= 1000) {
             lastProgressWriteMs = now
             scheduleMusicInfoWrite(immediate = true)
         }
@@ -734,6 +891,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     }
 
     override fun onDestroy() {
+        shouldConnect = false
         disconnect()
         readScheduler?.shutdownNow()
         super.onDestroy()

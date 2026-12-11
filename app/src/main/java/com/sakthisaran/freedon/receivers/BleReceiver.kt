@@ -23,9 +23,6 @@ class BleReceiver : BroadcastReceiver() {
                 } else true
 
                 if (hasConnectPermission && device?.name == GlobalVar.bleDeviceName) {
-                    GlobalVar.isBlueToothConnected = true
-                    BleFeatures.connectionCallback?.onStateChange(true)
-                    
                     // Start features
                     BleFeatures.setDnd(true)
                     if (GlobalVar.isRideTrackingEnabled) {

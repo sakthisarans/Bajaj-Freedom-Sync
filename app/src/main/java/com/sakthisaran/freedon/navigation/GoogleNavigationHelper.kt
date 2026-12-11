@@ -8,16 +8,22 @@ object GoogleNavigationHelper {
     fun parseManeuver(instruction: String): PrimaryTurns {
         val lower = instruction.lowercase()
         return when {
-            lower.contains("destination") || lower.contains("reached") -> PrimaryTurns.DESTINATION_REACHED
+            lower.contains("you have arrived") ||
+                lower.contains("you've arrived") ||
+                lower.contains("arrived at your destination") ||
+                lower.contains("arrived at destination") ||
+                lower.contains("destination reached") ||
+                lower.contains("you have reached your destination") ||
+                lower.contains("you've reached your destination") -> PrimaryTurns.DESTINATION_REACHED
             lower.contains("slight left") -> PrimaryTurns.TURN_SLIGHT_LEFT
             lower.contains("slight right") -> PrimaryTurns.TURN_SLIGHT_RIGHT
             lower.contains("sharp left") -> PrimaryTurns.TURN_SHARP_LEFT
             lower.contains("sharp right") -> PrimaryTurns.TURN_SHARP_RIGHT
-            lower.contains("left") -> PrimaryTurns.TURN_LEFT
-            lower.contains("right") -> PrimaryTurns.TURN_RIGHT
             lower.contains("u-turn") || lower.contains("u turn") -> {
                 if (lower.contains("right")) PrimaryTurns.U_TURN_RIGHT else PrimaryTurns.U_TURN_LEFT
             }
+            lower.contains("left") -> PrimaryTurns.TURN_LEFT
+            lower.contains("right") -> PrimaryTurns.TURN_RIGHT
             lower.contains("keep left") -> PrimaryTurns.KEEP_LEFT
             lower.contains("keep right") -> PrimaryTurns.KEEP_RIGHT
             lower.contains("fork left") -> PrimaryTurns.FORK_LEFT

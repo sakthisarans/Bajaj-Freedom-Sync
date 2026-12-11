@@ -62,7 +62,7 @@ object GlobalVar {
     
     var callProgressCount = 0
     var isHeadsetConnected = false
-    var currentVolume = 0
+    var currentVolume = 5
     var takeMeHomeAck = 0
     
     var pagePlaylist = 0
