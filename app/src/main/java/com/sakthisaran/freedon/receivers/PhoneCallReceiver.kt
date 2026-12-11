@@ -64,6 +64,9 @@ class PhoneCallReceiver : BroadcastReceiver() {
                 } else {
                     BleFeatures.iphoneState?.onOutgoingCallEnded(context, savedNumber ?: "", callStartTime ?: Date(), Date())
                 }
+                isIncoming = false
+                savedNumber = null
+                callStartTime = null
             }
         }
         lastState = state

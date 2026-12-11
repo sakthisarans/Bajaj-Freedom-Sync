@@ -12,7 +12,7 @@ A high-performance Android application designed to bridge the gap between your s
 ### 2. Media & Notifications
 - **Media Metadata**: Displays Song Title, Artist, and Album with progress tracking on the cluster.
 - **Call Alerts**: Real-time Caller ID for incoming and active calls.
-- **Smart SMS/WhatsApp Alerts**: Instant notification of messages with sender names.
+- **Smart SMS/WhatsApp Alerts**: Message alerts can be limited to contacts selected by the user.
 - **Notification Access**: Uses Android Notification Listener Service for seamless background operation.
 
 ### 3. Navigation (TBT)
@@ -20,9 +20,17 @@ A high-performance Android application designed to bridge the gap between your s
 - **Dynamic Distance Scaling**: Automatically converts and scales distances for the bike's display format.
 
 ### 4. Ride Analytics
-- **Ride Tracking**: Logs distance, speed, and duration.
+- **GPS Ride Tracking**: Logs distance, speed, and duration using the phone's location.
 - **Battery Guard**: Monitors phone battery and alerts the rider when levels are low.
 - **Analytics Dashboard**: In-app visualization of ride history and performance.
+
+### 5. Service & Configuration
+- **Service Reminders**: Record the last service date and odometer reading, then track service reminders.
+- **Configuration Transfer**: Export and import supported app settings and service details as a JSON file.
+- **About**: App information is available from Settings.
+
+## 📊 Data Availability
+Ride distance and speed in analytics are calculated from the phone's GPS; the battery status sent to the cluster is the phone's battery level. Inspection of the Ride Connect 1.11.87 decompiled app shows BLE control events for cluster inputs and app-to-cluster data for features such as navigation, media, and alerts. It does not show a supported feed for vehicle speed, odometer, fuel level, gear, or engine telemetry. The separate TFT/Wi-Fi path handles display and touch interaction, not confirmed vehicle sensor data. Service odometer readings are therefore user-entered, not read from the bike.
 
 ## 🛠 Tech Stack
 - **Language**: Kotlin

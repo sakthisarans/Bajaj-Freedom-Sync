@@ -30,6 +30,7 @@ import com.sakthisaran.freedon.models.MissedCallModel
 import com.sakthisaran.freedon.receivers.IPhoneState
 import com.sakthisaran.freedon.utils.CallFrame
 import com.sakthisaran.freedon.utils.ContactsUtil
+import com.sakthisaran.freedon.utils.MessageAlertFilter
 import com.sakthisaran.freedon.utils.Util
 import timber.log.Timber
 import java.util.*
@@ -716,55 +717,69 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     }
     
     override fun onSmsReceived(context: Context, number: String) {
-        if (GlobalVar.isBlueToothConnected) {
-            GlobalVar.smsCount++
-            ContactsUtil.getContactName(this, number, object : ContactCallback {
-                override fun result(name: String) {
-                    val finalName = if (name.isBlank()) number else name
-                    val frame = CallFrame.alertsFrame(Alert.SMS, finalName, System.currentTimeMillis())
-                    GlobalVar.ALERTS_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
-                }
-            })
-        }
+        if (!GlobalVar.isBlueToothConnected || !MessageAlertFilter.shouldAlert(context, number)) return
+
+        GlobalVar.smsCount++
+        ContactsUtil.getContactName(this, number, object : ContactCallback {
+            override fun result(name: String) {
+                val finalName = if (name.isBlank()) number else name
+                val frame = CallFrame.alertsFrame(Alert.SMS, finalName, System.currentTimeMillis())
+                GlobalVar.ALERTS_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
+            }
+        })
     }
 
-    override fun onNotificationRecieved(context: Context, name: String) {
-        if (GlobalVar.isBlueToothConnected) {
-            GlobalVar.smsCount++
-            val frame = CallFrame.alertsFrame(Alert.WAPP, name, System.currentTimeMillis())
-            GlobalVar.ALERTS_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
-        }
+    override fun onNotificationRecieved(context: Context, name: String, number: String) {
+        if (!GlobalVar.isBlueToothConnected || !MessageAlertFilter.shouldAlert(context, number, name)) return
+
+        GlobalVar.smsCount++
+        val frame = CallFrame.alertsFrame(Alert.WAPP, name, System.currentTimeMillis())
+        GlobalVar.ALERTS_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
     }
 
     override fun onIncoming(context: Context, number: String, date: Date) {
         GlobalVar.callState = CallState.INCOMING_CALL
         GlobalVar.callerNumber = number
+        GlobalVar.callerName = number.ifBlank { "Incoming call" }
+        sendStatusUpdate()
         ContactsUtil.getContactName(context, number, object : ContactCallback {
             override fun result(name: String) {
-                GlobalVar.callerName = if (name.isBlank()) number else name
+                if (GlobalVar.callerNumber == number &&
+                    (GlobalVar.callState == CallState.INCOMING_CALL || GlobalVar.callState == CallState.ACTIVE_CALL)
+                ) {
+                    GlobalVar.callerName = name.ifBlank { number.ifBlank { "Incoming call" } }
+                    sendStatusUpdate()
+                }
             }
         })
     }
 
     override fun onIncomingCallStarted(context: Context, number: String, date: Date) {
         GlobalVar.callState = CallState.ACTIVE_CALL
+        sendStatusUpdate()
     }
 
     override fun onOutgoingCallStarted(context: Context, number: String, date: Date) {
         GlobalVar.callState = CallState.OUTGOING_CALL
+        GlobalVar.callerNumber = number
+        GlobalVar.callerName = number.ifBlank { "Outgoing call" }
+        sendStatusUpdate()
         ContactsUtil.getContactName(context, number, object : ContactCallback {
             override fun result(name: String) {
-                GlobalVar.callerName = if (name.isBlank()) number else name
+                if (GlobalVar.callerNumber == number && GlobalVar.callState == CallState.OUTGOING_CALL) {
+                    GlobalVar.callerName = name.ifBlank { number.ifBlank { "Outgoing call" } }
+                    sendStatusUpdate()
+                }
             }
         })
     }
 
     override fun onIncomingCallEnded(context: Context, number: String, start: Date, end: Date) {
-        GlobalVar.callState = CallState.NO_CALL
+        clearCallState()
     }
 
     override fun onOutgoingCallEnded(context: Context, number: String, start: Date, end: Date) {
-        GlobalVar.callState = CallState.NO_CALL
+        clearCallState()
     }
 
     override fun onMissedCall(context: Context, number: String, date: Date) {
@@ -778,6 +793,14 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
                 }
             })
         }
+        clearCallState()
+    }
+
+    private fun clearCallState() {
+        GlobalVar.callState = CallState.NO_CALL
+        GlobalVar.callerName = ""
+        GlobalVar.callerNumber = ""
+        sendStatusUpdate()
     }
 
     // NavigationCallback implementations
@@ -799,13 +822,9 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     }
 
     override fun onNavigationProgress(maneuver: Int, distanceToTurn: Int, distanceLeft: Double, etaSeconds: Int, instruction: String) {
-        val frame = if (maneuver == com.sakthisaran.freedon.enums.PrimaryTurns.DESTINATION_REACHED.value) {
-            CallFrame.tbtInfo(0, 0, 0, 0, 0.toShort(), 0, 0, 0.toShort(), DistanceUnits.KM.value, 0, "")
-        } else {
-            val distShort = distanceToTurn.coerceAtMost(65535).toShort()
-            val totalDistShort = (distanceLeft * 10).toInt().coerceAtMost(65535).toShort()
-            CallFrame.tbtInfo(1, maneuver, 0, 0, distShort, 0, 0, totalDistShort, DistanceUnits.KM.value, 0, instruction)
-        }
+        val distShort = distanceToTurn.coerceAtMost(65535).toShort()
+        val totalDistShort = (distanceLeft * 10).toInt().coerceAtMost(65535).toShort()
+        val frame = CallFrame.tbtInfo(1, maneuver, 0, 0, distShort, 0, 0, totalDistShort, DistanceUnits.KM.value, 0, instruction)
         GlobalVar.TBT_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
     }
 

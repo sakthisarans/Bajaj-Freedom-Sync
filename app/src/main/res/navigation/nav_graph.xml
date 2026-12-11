@@ -6,10 +6,10 @@
     app:startDestination="@id/connectionFragment">
 
     <fragment
-        android:id="@+id/navigationFragment"
-        android:name="com.sakthisaran.freedon.ui.NavigationFragment"
-        android:label="@string/navigation_tab"
-        tools:layout="@layout/fragment_navigation" />
+        android:id="@+id/serviceFragment"
+        android:name="com.sakthisaran.freedon.ui.ServiceFragment"
+        android:label="@string/service_tab"
+        tools:layout="@layout/fragment_service" />
 
     <fragment
         android:id="@+id/connectionFragment"

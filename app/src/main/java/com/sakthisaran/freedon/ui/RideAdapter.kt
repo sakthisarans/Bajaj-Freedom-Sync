@@ -8,7 +8,10 @@ import com.sakthisaran.freedon.databinding.ItemRideBinding
 import java.text.SimpleDateFormat
 import java.util.*
 
-class RideAdapter : RecyclerView.Adapter<RideAdapter.ViewHolder>() {
+class RideAdapter(
+    private val onShowDetails: (Ride) -> Unit,
+    private val onDeleteRide: (Ride) -> Unit
+) : RecyclerView.Adapter<RideAdapter.ViewHolder>() {
 
     private var rides = listOf<Ride>()
 
@@ -36,8 +39,11 @@ class RideAdapter : RecyclerView.Adapter<RideAdapter.ViewHolder>() {
             binding.tvDistance.text = String.format("%.2f km", ride.distance)
             binding.tvTopSpeed.text = String.format("Top: %.1f km/h", ride.topSpeed)
             
-            val durationMin = (ride.endTime - ride.startTime) / (1000 * 60)
+            val endTime = if (ride.endTime > 0L) ride.endTime else System.currentTimeMillis()
+            val durationMin = (endTime - ride.startTime).coerceAtLeast(0L) / 60_000L
             binding.tvDuration.text = "$durationMin min"
+            binding.btnDetails.setOnClickListener { onShowDetails(ride) }
+            binding.btnDelete.setOnClickListener { onDeleteRide(ride) }
         }
     }
 }

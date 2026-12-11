@@ -31,6 +31,7 @@ import com.sakthisaran.freedon.receivers.IPhoneState
 import com.sakthisaran.freedon.receivers.PhoneCallReceiver
 import com.sakthisaran.freedon.receivers.SmsReceiver
 import com.sakthisaran.freedon.utils.CallFrame
+import com.sakthisaran.freedon.utils.AppSettings
 import com.sakthisaran.freedon.utils.PhoneUtil
 import androidx.core.content.ContextCompat
 import timber.log.Timber
@@ -72,6 +73,8 @@ object BleFeatures {
             Timber.w("Bluetooth permissions are not granted; BLE service was not started")
             return
         }
+
+        AppSettings.load(context)
 
         if (controls == null) {
             controls = Controls(context)

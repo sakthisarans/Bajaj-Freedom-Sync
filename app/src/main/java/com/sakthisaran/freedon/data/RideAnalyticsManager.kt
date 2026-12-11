@@ -6,22 +6,52 @@ import com.google.android.gms.location.*
 import com.sakthisaran.freedon.data.model.Ride
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
 class RideAnalyticsManager private constructor(private val context: Context) {
 
+    private enum class RideCommand {
+        START,
+        STOP
+    }
+
+    private data class RideSnapshot(
+        val id: Long,
+        val distanceMeters: Double,
+        val maxSpeedMetersPerSecond: Double
+    )
+
     private var currentRideId: Long = -1
     private var lastLocation: Location? = null
     private var totalDistance: Double = 0.0 // in meters
     private var maxSpeed: Double = 0.0 // in m/s
-    private var startTime: Long = 0
+    private val stateLock = Any()
 
     private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
     private val scope = CoroutineScope(Dispatchers.IO)
     private val db = AppDatabase.getDatabase(context)
+    private val rideCommands = Channel<RideCommand>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for (command in rideCommands) {
+                try {
+                    when (command) {
+                        RideCommand.START -> startRideInternal()
+                        RideCommand.STOP -> stopRideInternal()
+                    }
+                } catch (e: Exception) {
+                    Timber.e(e, "Failed to process ride analytics command: $command")
+                }
+            }
+        }
+    }
 
     companion object {
+        private const val RECONNECT_GRACE_PERIOD_MILLIS = 30 * 60 * 1000L
+
         @Volatile
         private var instance: RideAnalyticsManager? = null
 
@@ -41,38 +71,79 @@ class RideAnalyticsManager private constructor(private val context: Context) {
     }
 
     fun startRide() {
-        if (currentRideId != -1L) return
-        
-        startTime = System.currentTimeMillis()
-        totalDistance = 0.0
-        maxSpeed = 0.0
-        lastLocation = null
-        
-        scope.launch {
-            currentRideId = db.rideDao().insertRide(Ride(startTime = startTime))
-            Timber.d("Started new ride with ID: $currentRideId")
-        }
-        
-        startLocationUpdates()
+        enqueue(RideCommand.START)
     }
 
     fun stopRide() {
-        if (currentRideId == -1L) return
-        
         stopLocationUpdates()
-        
-        scope.launch {
-            db.rideDao().getRideById(currentRideId)?.let { ride ->
-                val updatedRide = ride.copy(
-                    endTime = System.currentTimeMillis(),
-                    distance = totalDistance / 1000.0, // convert to km
-                    topSpeed = maxSpeed * 3.6 // convert to km/h
-                )
-                db.rideDao().updateRide(updatedRide)
-                Timber.d("Stopped ride $currentRideId. Final distance: ${updatedRide.distance} km")
-            }
-            currentRideId = -1
+        enqueue(RideCommand.STOP)
+    }
+
+    private fun enqueue(command: RideCommand) {
+        if (rideCommands.trySend(command).isFailure) {
+            Timber.e("Ride analytics worker is unavailable; could not process $command")
         }
+    }
+
+    private suspend fun startRideInternal() {
+        synchronized(stateLock) {
+            if (currentRideId != -1L) return
+        }
+
+        val now = System.currentTimeMillis()
+        val latestRide = db.rideDao().getLatestRide()
+        val canResumeRide = latestRide?.let { ride ->
+            val reconnectReferenceTime = if (ride.endTime > 0L) ride.endTime else ride.startTime
+            now >= reconnectReferenceTime && now - reconnectReferenceTime <= RECONNECT_GRACE_PERIOD_MILLIS
+        } ?: false
+
+        val ride = if (canResumeRide) {
+            val resumedRide = latestRide!!.copy(endTime = 0L)
+            db.rideDao().updateRide(resumedRide)
+            Timber.i("Resuming ride ${resumedRide.id} after Bluetooth reconnect")
+            resumedRide
+        } else {
+            if (latestRide?.endTime == 0L) {
+                db.rideDao().updateRide(latestRide.copy(endTime = now))
+            }
+            val newRide = Ride(startTime = now)
+            val newRideId = db.rideDao().insertRide(newRide)
+            Timber.i("Started new ride with ID: $newRideId")
+            newRide.copy(id = newRideId)
+        }
+
+        synchronized(stateLock) {
+            currentRideId = ride.id
+            totalDistance = ride.distance * 1000.0
+            maxSpeed = ride.topSpeed / 3.6
+            lastLocation = null
+        }
+        startLocationUpdates()
+    }
+
+    private suspend fun stopRideInternal() {
+        val snapshot = synchronized(stateLock) {
+            if (currentRideId == -1L) return
+            RideSnapshot(currentRideId, totalDistance, maxSpeed).also {
+                currentRideId = -1L
+                lastLocation = null
+            }
+        }
+
+        stopLocationUpdates()
+        val ride = db.rideDao().getRideById(snapshot.id)
+        if (ride == null) {
+            Timber.w("Cannot finish ride ${snapshot.id}: record no longer exists")
+            return
+        }
+
+        val updatedRide = ride.copy(
+            endTime = System.currentTimeMillis(),
+            distance = snapshot.distanceMeters / 1000.0,
+            topSpeed = snapshot.maxSpeedMetersPerSecond * 3.6
+        )
+        db.rideDao().updateRide(updatedRide)
+        Timber.d("Stopped ride ${snapshot.id}. Final distance: ${updatedRide.distance} km")
     }
 
     private fun startLocationUpdates() {
@@ -96,19 +167,22 @@ class RideAnalyticsManager private constructor(private val context: Context) {
     }
 
     private fun updateStats(location: Location) {
-        // Update max speed
-        val speed = if (location.hasSpeed()) location.speed else 0.0f
-        if (speed > maxSpeed) {
-            maxSpeed = speed.toDouble()
-        }
-        
-        // Update distance
-        lastLocation?.let { last ->
-            val distance = last.distanceTo(location)
-            if (distance > 1.0) { // filter noise
-                totalDistance += distance
+        synchronized(stateLock) {
+            if (currentRideId == -1L) return
+
+            val speed = if (location.hasSpeed()) location.speed else 0.0f
+            if (speed > maxSpeed) {
+                maxSpeed = speed.toDouble()
             }
+
+            lastLocation?.let { last ->
+                val distance = last.distanceTo(location)
+                if (distance > 1.0) {
+                    totalDistance += distance
+                }
+            }
+            lastLocation = location
         }
-        lastLocation = location
     }
+
 }

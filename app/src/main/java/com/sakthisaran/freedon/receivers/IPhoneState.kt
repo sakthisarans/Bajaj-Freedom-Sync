@@ -12,7 +12,7 @@ interface IPhoneState {
     fun onIncomingCallEnded(context: Context, number: String, start: Date, end: Date)
     fun onIncomingCallStarted(context: Context, number: String, date: Date)
     fun onMissedCall(context: Context, number: String, date: Date)
-    fun onNotificationRecieved(context: Context, name: String)
+    fun onNotificationRecieved(context: Context, name: String, number: String)
     fun onOutgoingCallEnded(context: Context, number: String, start: Date, end: Date)
     fun onOutgoingCallStarted(context: Context, number: String, date: Date)
     fun onSignalStrengthChange(level: Int)

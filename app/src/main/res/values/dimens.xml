@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="contact_selection_stroke">1dp</dimen>
+    <dimen name="contact_selection_stroke_selected">2dp</dimen>
+</resources>

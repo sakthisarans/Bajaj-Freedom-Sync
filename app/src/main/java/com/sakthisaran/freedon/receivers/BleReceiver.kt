@@ -61,6 +61,7 @@ class BleReceiver : BroadcastReceiver() {
                 if (state == BluetoothAdapter.STATE_OFF) {
                     GlobalVar.isBlueToothConnected = false
                     BleFeatures.iphoneState?.onBluetoothDisconnected()
+                    com.sakthisaran.freedon.data.RideAnalyticsManager.getInstance(context).stopRide()
                 }
             }
         }

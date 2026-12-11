@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item
-        android:id="@+id/navigationFragment"
-        android:icon="@android:drawable/ic_menu_directions"
-        android:title="@string/navigation_tab" />
-    <item
         android:id="@+id/connectionFragment"
         android:icon="@android:drawable/stat_sys_data_bluetooth"
         android:title="Connect" />
@@ -17,7 +13,11 @@
         android:icon="@android:drawable/ic_menu_info_details"
         android:title="Analytics" />
     <item
+        android:id="@+id/serviceFragment"
+        android:icon="@drawable/ic_service_reminder"
+        android:title="@string/service_tab" />
+    <item
         android:id="@+id/settingsFragment"
-        android:icon="@android:drawable/ic_menu_preferences"
+        android:icon="@android:drawable/ic_menu_manage"
         android:title="Settings" />
 </menu>

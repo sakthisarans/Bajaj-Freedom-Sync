@@ -17,6 +17,12 @@ interface RideDao {
     @Query("SELECT * FROM rides WHERE id = :id")
     suspend fun getRideById(id: Long): Ride?
 
+    @Query("SELECT * FROM rides ORDER BY startTime DESC LIMIT 1")
+    suspend fun getLatestRide(): Ride?
+
     @Query("SELECT SUM(distance) FROM rides")
     suspend fun getTotalDistance(): Double?
+
+    @Delete
+    suspend fun deleteRide(ride: Ride)
 }
