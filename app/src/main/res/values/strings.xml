@@ -41,6 +41,13 @@
     <string name="message_alert_selected_count">%1$d selected</string>
     <string name="message_alert_no_search_results">No contacts match your search.</string>
     <string name="message_alert_contact_selection">%1$s, phone numbers %2$s</string>
+    <string name="caller_id_permission_title">Caller name lookup</string>
+    <string name="caller_id_permission_description">Uses Phone, Call log, and Contacts access to match callers with saved names. Private numbers cannot be matched.</string>
+    <string name="caller_id_permissions_granted">Phone, Call log, and Contacts access is granted.</string>
+    <string name="caller_id_permissions_missing">Caller names may show as “Incoming call” until required access is granted.</string>
+    <string name="caller_id_grant_permissions">Grant access</string>
+    <string name="caller_id_open_settings">Open settings</string>
+    <string name="caller_id_manage_permissions">Manage</string>
     <string name="config_transfer_description">Move app settings, service reminder, and the selected message contact with a JSON file. Bluetooth pairing and phone permissions are not included.</string>
     <string name="config_export_button">Export config</string>
     <string name="config_import_button">Import config</string>

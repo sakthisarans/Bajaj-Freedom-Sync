@@ -43,6 +43,10 @@ class SettingsFragment : Fragment() {
         if (granted) showContactSelection()
         else Toast.makeText(requireContext(), R.string.message_alert_contacts_permission_required, Toast.LENGTH_SHORT).show()
     }
+    private val callerIdPermissionsRequest =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            updateCallerIdPermissions()
+        }
     private val exportConfig = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -90,6 +94,8 @@ class SettingsFragment : Fragment() {
             startContext(intent)
         }
 
+        binding.btnCallerIdPermission.setOnClickListener { manageCallerIdPermissions() }
+
         binding.btnAbout.setOnClickListener {
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.about_title)
@@ -104,6 +110,7 @@ class SettingsFragment : Fragment() {
         updateMessageAlertDescription()
         checkDndPermission()
         checkMusicPermission()
+        updateCallerIdPermissions()
     }
 
     private fun showMessageAlertOptions() {
@@ -320,6 +327,48 @@ class SettingsFragment : Fragment() {
         binding.btnMusicPermission.isVisible = !hasPermission
     }
 
+    private fun missingCallerIdPermissions(): List<String> =
+        CALLER_ID_PERMISSIONS.filter {
+            ContextCompat.checkSelfPermission(requireContext(), it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun updateCallerIdPermissions() {
+        val missing = missingCallerIdPermissions()
+        if (missing.isEmpty()) {
+            binding.tvCallerIdPermissionStatus.setText(R.string.caller_id_permissions_granted)
+            binding.btnCallerIdPermission.setText(R.string.caller_id_manage_permissions)
+        } else {
+            binding.tvCallerIdPermissionStatus.setText(R.string.caller_id_permissions_missing)
+            val settingsRequired = hasRequestedCallerIdPermissions() &&
+                missing.any { !shouldShowRequestPermissionRationale(it) }
+            binding.btnCallerIdPermission.setText(
+                if (settingsRequired) R.string.caller_id_open_settings else R.string.caller_id_grant_permissions
+            )
+        }
+    }
+
+    private fun manageCallerIdPermissions() {
+        val missing = missingCallerIdPermissions()
+        val settingsRequired = hasRequestedCallerIdPermissions() &&
+            missing.any { !shouldShowRequestPermissionRationale(it) }
+        if (missing.isEmpty() || settingsRequired) {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", requireContext().packageName, null)
+            }
+            startContext(intent)
+        } else {
+            requireContext().getSharedPreferences(CALLER_ID_PREFERENCES, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(CALLER_ID_PERMISSIONS_REQUESTED, true)
+                .apply()
+            callerIdPermissionsRequest.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun hasRequestedCallerIdPermissions(): Boolean =
+        requireContext().getSharedPreferences(CALLER_ID_PREFERENCES, Context.MODE_PRIVATE)
+            .getBoolean(CALLER_ID_PERMISSIONS_REQUESTED, false)
+
     private fun startContext(intent: Intent) {
         try {
             startActivity(intent)
@@ -332,6 +381,7 @@ class SettingsFragment : Fragment() {
         super.onResume()
         checkDndPermission()
         checkMusicPermission()
+        updateCallerIdPermissions()
     }
 
     override fun onDestroyView() {
@@ -341,6 +391,13 @@ class SettingsFragment : Fragment() {
 
     private companion object {
         const val CONFIG_FILE_NAME = "freedom-sync-config.json"
+        const val CALLER_ID_PREFERENCES = "caller_id_permissions"
+        const val CALLER_ID_PERMISSIONS_REQUESTED = "requested"
+        val CALLER_ID_PERMISSIONS = arrayOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS
+        )
     }
 
     private data class MutablePhoneContact(

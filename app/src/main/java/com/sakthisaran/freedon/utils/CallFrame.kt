@@ -180,9 +180,10 @@ object CallFrame {
         val bArr = ByteArray(40)
         bArr[0] = alert.value.toByte()
         val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
-        val len = Math.min(nameBytes.size, 32)
-        bArr[1] = len.toByte()
-        System.arraycopy(nameBytes, 0, bArr, 2, len)
+        val len = nameBytes.size
+        val boundedLength = Math.min(len, 32)
+        bArr[1] = boundedLength.toByte()
+        System.arraycopy(nameBytes, 0, bArr, 2, boundedLength)
         return bArr
     }
 }

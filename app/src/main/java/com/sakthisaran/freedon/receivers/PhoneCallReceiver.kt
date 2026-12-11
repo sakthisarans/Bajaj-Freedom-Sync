@@ -23,7 +23,8 @@ class PhoneCallReceiver : BroadcastReceiver() {
         }
 
         val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-        val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: savedNumber ?: ""
+        val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER).orEmpty().trim()
+        val number = incomingNumber.ifBlank { savedNumber.orEmpty() }
         
         val state = when (stateStr) {
             TelephonyManager.EXTRA_STATE_IDLE -> TelephonyManager.CALL_STATE_IDLE
@@ -31,6 +32,18 @@ class PhoneCallReceiver : BroadcastReceiver() {
             TelephonyManager.EXTRA_STATE_RINGING -> TelephonyManager.CALL_STATE_RINGING
             else -> TelephonyManager.CALL_STATE_IDLE
         }
+
+        val repeatedState = lastState == state
+        val numberChanged = number.isNotBlank() && number != savedNumber
+        if (state == TelephonyManager.CALL_STATE_RINGING ||
+            (state == TelephonyManager.CALL_STATE_OFFHOOK && lastState == TelephonyManager.CALL_STATE_RINGING)
+        ) {
+            if (number.isNotBlank()) savedNumber = number
+            if (numberChanged && (repeatedState || lastState == TelephonyManager.CALL_STATE_RINGING)) {
+                BleFeatures.iphoneState?.onIncoming(context, number, callStartTime ?: Date())
+            }
+        }
+        if (repeatedState) return
 
         onCallStateChanged(context, state, number)
     }

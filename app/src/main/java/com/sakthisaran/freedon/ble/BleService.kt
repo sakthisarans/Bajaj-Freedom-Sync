@@ -873,24 +873,43 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     }
     
     override fun onSmsReceived(context: Context, number: String) {
-        if (!GlobalVar.isBlueToothConnected || !MessageAlertFilter.shouldAlert(context, number)) return
+        if (!GlobalVar.isBlueToothConnected) return
+        if (!MessageAlertFilter.shouldAlert(context, number)) {
+            Timber.d("[BLE_NOTIFY] Ignoring SMS alert because sender is outside the configured contacts")
+            return
+        }
 
         GlobalVar.smsCount++
+        sendStatusUpdate()
         ContactsUtil.getContactName(this, number, object : ContactCallback {
             override fun result(name: String) {
                 val finalName = if (name.isBlank()) number else name
-                val frame = CallFrame.alertsFrame(Alert.SMS, finalName, System.currentTimeMillis())
-                GlobalVar.ALERTS_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
+                sendMessageAlert(Alert.SMS, finalName)
             }
         })
     }
 
     override fun onNotificationRecieved(context: Context, name: String, number: String) {
-        if (!GlobalVar.isBlueToothConnected || !MessageAlertFilter.shouldAlert(context, number, name)) return
+        if (!GlobalVar.isBlueToothConnected) return
+        if (!MessageAlertFilter.shouldAlert(context, number, name)) {
+            Timber.d("[BLE_NOTIFY] Ignoring WhatsApp alert because sender is outside the configured contacts")
+            return
+        }
 
         GlobalVar.smsCount++
-        val frame = CallFrame.alertsFrame(Alert.WAPP, name, System.currentTimeMillis())
-        GlobalVar.ALERTS_INFO_CHAR?.let { prepareCharAndWrite(it, frame) }
+        sendStatusUpdate()
+        sendMessageAlert(Alert.WAPP, name)
+    }
+
+    private fun sendMessageAlert(alert: Alert, name: String) {
+        val characteristic = GlobalVar.ALERTS_INFO_CHAR
+        if (characteristic == null) {
+            Timber.w("[BLE_NOTIFY] Cannot send message alert: ALERTS characteristic is unavailable")
+            return
+        }
+        val frame = CallFrame.alertsFrame(alert, name, System.currentTimeMillis())
+        Timber.d("[BLE_NOTIFY] Queuing $alert alert frame (${frame.size} bytes)")
+        prepareCharAndWrite(characteristic, frame)
     }
 
     override fun onIncoming(context: Context, number: String, date: Date) {
