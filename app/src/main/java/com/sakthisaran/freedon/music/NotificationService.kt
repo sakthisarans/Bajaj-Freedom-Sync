@@ -65,12 +65,18 @@ class NotificationService : NotificationListenerService() {
 
     private fun sendWhatsAppMessageAlert(sbn: StatusBarNotification) {
         val extras = sbn.notification.extras ?: return
-        val lastMessage = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-            ?.lastOrNull() as? Bundle
-        val sender = lastMessage?.let(::messageSender)
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val senderName = sender?.name?.takeIf(String::isNotBlank) ?: title
-        if (senderName.isBlank() || senderName.equals("WhatsApp", ignoreCase = true)) return
+        val sender = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            ?.asSequence()
+            ?.filterIsInstance<Bundle>()
+            ?.map(::messageSender)
+            ?.lastOrNull { it.name.isNotBlank() || it.number.isNotBlank() }
+        val textSender = senderFromNotificationText(extras)
+        val senderName = sender?.name?.takeIf(::isUsableSender)
+            ?: textSender?.takeIf(::isUsableSender)
+            ?: title.takeIf(::isUsableSender)
+            ?: sender?.number.orEmpty()
+        if (senderName.isBlank()) return
 
         val senderNumber = sender?.number?.takeIf(String::isNotBlank)
             ?: title.takeIf(::looksLikePhoneNumber)
@@ -86,12 +92,47 @@ class NotificationService : NotificationListenerService() {
             @Suppress("DEPRECATION")
             message.getParcelable(SENDER_PERSON_KEY) as? Person
         }
+        val legacySender = message.get("sender")
+        val legacyPerson = legacySender as? Person
+        val legacyName = when (legacySender) {
+            is CharSequence -> legacySender.toString()
+            is Person -> legacySender.name?.toString().orEmpty()
+            else -> ""
+        }
         val number = person?.uri
             ?.takeIf { Uri.parse(it).scheme == "tel" }
             ?.let { Uri.parse(it).schemeSpecificPart }
+            ?: legacyPerson?.uri
+                ?.takeIf { Uri.parse(it).scheme == "tel" }
+                ?.let { Uri.parse(it).schemeSpecificPart }
+            ?: legacyName.takeIf(::looksLikePhoneNumber)
             .orEmpty()
-        return MessageSender(person?.name?.toString().orEmpty(), number)
+        val name = person?.name?.toString()
+            ?.takeIf(String::isNotBlank)
+            ?: legacyName.takeIf { it.isNotBlank() && !looksLikePhoneNumber(it) }
+            .orEmpty()
+        return MessageSender(name, number)
     }
+
+    private fun senderFromNotificationText(extras: Bundle): String? {
+        val lines = buildList {
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.let(::add)
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.let(::add)
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { add(it.toString()) }
+        }
+        return lines.asReversed().firstNotNullOfOrNull { line ->
+            val separator = line.indexOf(':')
+            line.takeIf { separator in 1..50 }
+                ?.substring(0, separator)
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
+        }
+    }
+
+    private fun isUsableSender(value: String): Boolean =
+        value.isNotBlank() &&
+            !value.equals("WhatsApp", ignoreCase = true) &&
+            !value.equals("WhatsApp Business", ignoreCase = true)
 
     private fun looksLikePhoneNumber(value: String): Boolean =
         value.matches(Regex("[+0-9() .-]+")) && value.count(Char::isDigit) >= 3

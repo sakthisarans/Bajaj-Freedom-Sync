@@ -5,6 +5,7 @@ import com.sakthisaran.freedon.enums.Alert
 import com.sakthisaran.freedon.enums.CallState
 import com.sakthisaran.freedon.enums.music.PlayStatus
 import com.sakthisaran.freedon.utils.Util
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
 object CallFrame {
@@ -12,28 +13,55 @@ object CallFrame {
 
     fun phoneStatusNew(): ByteArray {
         heartbeat++
-        // Reduced to 26 bytes to match bike's characteristic limit
-        val bArr = ByteArray(26)
+        val bArr = ByteArray(55)
         bArr[0] = getStatusByteZero().toByte()
         bArr[1] = getStatusByteOne().toByte()
-        bArr[2] = GlobalVar.signalStrength.toByte()
+        bArr[2] = GlobalVar.signalStrength.coerceIn(0, 7).toByte()
         bArr[3] = (if (GlobalVar.callState == CallState.ACTIVE_CALL) 1 else 0).toByte()
         bArr[4] = (if (GlobalVar.callState == CallState.ACTIVE_CALL) 0 else 1).toByte()
-        
-        // Byte 10-24: Caller Name (limited to 14 chars to fit in 26 bytes)
-        if (GlobalVar.callState == CallState.ACTIVE_CALL || GlobalVar.callState == CallState.INCOMING_CALL) {
-            val callerNameClean = GlobalVar.callerName.replace(Regex("[\\p{So}\\p{Cn}\\-+^]"), "")
-            val bytes = callerNameClean.toByteArray(StandardCharsets.UTF_8)
-            val len = Math.min(bytes.size, 14)
-            bArr[10] = len.toByte()
-            System.arraycopy(bytes, 0, bArr, 11, len)
+
+        bArr[5] = GlobalVar.callRejectAck.toByte()
+        bArr[6] = GlobalVar.callRejectWithSmsAck.toByte()
+        bArr[7] = GlobalVar.resumeSongAck.toByte()
+        bArr[8] = GlobalVar.pauseSongAck.toByte()
+        bArr[9] = GlobalVar.skipToNextAck.toByte()
+        bArr[10] = GlobalVar.skipToPrevAck.toByte()
+        bArr[11] = GlobalVar.stopSongAck.toByte()
+        bArr[12] = GlobalVar.launchMediaPlayerAck.toByte()
+        bArr[13] = GlobalVar.missedCallCount.toByte()
+        bArr[15] = GlobalVar.smsCount.toByte()
+
+        if (GlobalVar.callState == CallState.ACTIVE_CALL ||
+            GlobalVar.callState == CallState.INCOMING_CALL ||
+            GlobalVar.callState == CallState.OUTGOING_CALL
+        ) {
+            val callerName = GlobalVar.callerName.ifBlank { GlobalVar.callerNumber }
+            val sanitizedName = callerName.replace(Regex("[\\p{So}\\p{Cn}^]"), "")
+            val nameBytes = truncateUtf8(sanitizedName, 30)
+            if (nameBytes.isNotEmpty()) {
+                bArr[18] = 1
+                bArr[20] = nameBytes.size.toByte()
+                System.arraycopy(nameBytes, 0, bArr, 21, nameBytes.size)
+            }
         } else {
             GlobalVar.callProgressCount = 0
         }
-        
-        // Heartbeat at the end of the 26-byte frame
-        bArr[25] = heartbeat.toByte()
+
+        bArr[53] = heartbeat.toByte()
         return bArr
+    }
+
+    private fun truncateUtf8(value: String, maxBytes: Int): ByteArray {
+        val output = ByteArrayOutputStream(maxBytes)
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            val encoded = String(Character.toChars(codePoint)).toByteArray(StandardCharsets.UTF_8)
+            if (output.size() + encoded.size > maxBytes) break
+            output.write(encoded)
+            index += Character.charCount(codePoint)
+        }
+        return output.toByteArray()
     }
 
     fun musicInfoFrame(

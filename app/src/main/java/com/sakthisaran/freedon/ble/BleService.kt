@@ -47,9 +47,16 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         const val ACTION_START_FOREGROUND = "com.sakthisaran.freedon.ble.ACTION_BLE_START_FOREGROUND"
         const val CHANNEL_ID = "FreedomBleServiceChannel"
         const val NOTIFICATION_ID = 8909
+        private val CLIENT_CHARACTERISTIC_CONFIG =
+            UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        enum class OpType { READ, WRITE }
-        data class BleOp(val type: OpType, val characteristic: BluetoothGattCharacteristic, val data: ByteArray? = null)
+        enum class OpType { READ, WRITE, DESCRIPTOR }
+        data class BleOp(
+            val type: OpType,
+            val characteristic: BluetoothGattCharacteristic,
+            val data: ByteArray? = null,
+            val descriptor: BluetoothGattDescriptor? = null
+        )
         
         private var mBluetoothGatt: BluetoothGatt? = null
         private var mContext: Context? = null
@@ -60,11 +67,14 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
 
         fun prepareCharAndWrite(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
             if (!GlobalVar.isBlueToothConnected || !GlobalVar.isMTUIncreased) return
-            
-            // Use DEFAULT write type for all to ensure we get onCharacteristicWrite callbacks
-            // and keep our serialized queue moving.
+
             characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            
+
+            if (characteristic.uuid.toString() == GlobalVar.TBT_INFO) {
+                synchronized(gattOpQueue) {
+                    removeQueuedWrites(characteristic.uuid)
+                }
+            }
             writeCharacteristic(characteristic, data)
         }
 
@@ -82,6 +92,12 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         fun readCharacteristic(characteristic: BluetoothGattCharacteristic) {
             mBluetoothGatt?.let { gatt ->
                 synchronized(gattOpQueue) {
+                    if (gattOpQueue.any {
+                            it.type == OpType.READ && it.characteristic.uuid == characteristic.uuid
+                        }
+                    ) {
+                        return
+                    }
                     gattOpQueue.add(BleOp(OpType.READ, characteristic))
                     Timber.d("[QUEUE] Enqueued READ [${characteristic.uuid}] | size=${gattOpQueue.size} busy=$isGattBusy")
                 }
@@ -93,18 +109,25 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
             if (GlobalVar.isBlueToothConnected && GlobalVar.GENERAL_CHAR != null && GlobalVar.isMTUIncreased) {
                 // Purge any existing pending status updates to avoid "jitter"
                 synchronized(gattOpQueue) {
-                    val iterator = gattOpQueue.iterator()
-                    while (iterator.hasNext()) {
-                        val op = iterator.next()
-                        if (op.type == OpType.WRITE && op.characteristic.uuid == GlobalVar.GENERAL_CHAR?.uuid) {
-                            iterator.remove()
-                        }
-                    }
+                    removeQueuedWrites(GlobalVar.GENERAL_CHAR!!.uuid)
                 }
-                
+
                 val statusFrame = CallFrame.phoneStatusNew()
                 Timber.d("[STATUS] Update: (Vol=${GlobalVar.currentVolume}, Call=${GlobalVar.callState})")
                 prepareCharAndWrite(GlobalVar.GENERAL_CHAR!!, statusFrame)
+            }
+        }
+
+        private fun removeQueuedWrites(uuid: UUID) {
+            val iterator = gattOpQueue.iterator()
+            var activeOperation = isGattBusy
+            while (iterator.hasNext()) {
+                val op = iterator.next()
+                if (activeOperation) {
+                    activeOperation = false
+                } else if (op.type == OpType.WRITE && op.characteristic.uuid == uuid) {
+                    iterator.remove()
+                }
             }
         }
 
@@ -124,11 +147,11 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
                     val next = gattOpQueue.peek() ?: return@post
                     isGattBusy = true
                     lastOpTime = now
-                    
-                    if (next.type == OpType.WRITE) {
-                        performWrite(gatt, next)
-                    } else {
-                        performRead(gatt, next)
+
+                    when (next.type) {
+                        OpType.WRITE -> performWrite(gatt, next)
+                        OpType.READ -> performRead(gatt, next)
+                        OpType.DESCRIPTOR -> performDescriptorWrite(gatt, next)
                     }
                 }
             }
@@ -185,6 +208,44 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
                 isGattBusy = false
             }
         }
+
+        @Suppress("DEPRECATION")
+        private fun performDescriptorWrite(gatt: BluetoothGatt, op: BleOp) {
+            val descriptor = op.descriptor
+            val value = op.data ?: byteArrayOf()
+            if (descriptor == null) {
+                synchronized(gattOpQueue) {
+                    if (gattOpQueue.peek() == op) gattOpQueue.poll()
+                    isGattBusy = false
+                }
+                processNextOp(gatt)
+                return
+            }
+
+            try {
+                val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
+                } else {
+                    descriptor.value = value
+                    gatt.writeDescriptor(descriptor)
+                }
+                if (!success) {
+                    Timber.w("[BLE] Control notification descriptor write rejected")
+                    synchronized(gattOpQueue) {
+                        if (gattOpQueue.peek() == op) gattOpQueue.poll()
+                        isGattBusy = false
+                    }
+                    processNextOp(gatt)
+                }
+            } catch (e: Exception) {
+                Timber.e(e, "Error writing BLE descriptor")
+                synchronized(gattOpQueue) {
+                    if (gattOpQueue.peek() == op) gattOpQueue.poll()
+                    isGattBusy = false
+                }
+                processNextOp(gatt)
+            }
+        }
     }
 
     private var mBluetoothManager: BluetoothManager? = null
@@ -203,6 +264,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
     private var isSecondCall = false
     private var resetQueueTimer = 2
     private var readFlag = false
+    @Volatile private var controlNotificationsEnabled = false
     private var readScheduler: ScheduledExecutorService? = null
     
     private var writeCounter: Long = 1
@@ -245,7 +307,33 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
             if (gatt === mBluetoothGatt && status == BluetoothGatt.GATT_SUCCESS) {
                 Timber.d("MTU changed to $mtu")
                 GlobalVar.isMTUIncreased = true
+                enableControlNotifications(gatt)
             }
+        }
+
+        override fun onDescriptorWrite(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int
+        ) {
+            if (gatt !== mBluetoothGatt) return
+            synchronized(gattOpQueue) {
+                if (gattOpQueue.peek()?.descriptor == descriptor) {
+                    gattOpQueue.poll()
+                }
+                isGattBusy = false
+            }
+
+            if (descriptor.characteristic?.uuid?.toString() == GlobalVar.CONTROL) {
+                controlNotificationsEnabled = status == BluetoothGatt.GATT_SUCCESS
+                if (controlNotificationsEnabled) {
+                    Timber.i("Subscribed to bike CONTROL notifications")
+                    GlobalVar.CONTROL_CHAR?.let(::readCharacteristic)
+                } else {
+                    Timber.w("CONTROL notification subscription failed; using periodic reads")
+                }
+            }
+            processNextOp(gatt)
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
@@ -282,9 +370,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
             
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 if (characteristic.uuid.toString() == GlobalVar.CONTROL) {
-                    readFlag = true
-                    resetQueueTimer = 2
-                    BleFeatures.controls?.processData(value)
+                    handleControlData(gatt, characteristic, value)
                 }
             }
             
@@ -293,6 +379,36 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
                 processNextOp(gattInstance)
             }
         }
+
+        @Suppress("DEPRECATION")
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic
+        ) {
+            if (gatt !== mBluetoothGatt) return
+            handleControlData(gatt, characteristic, characteristic.value ?: byteArrayOf())
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray
+        ) {
+            if (gatt !== mBluetoothGatt) return
+            handleControlData(gatt, characteristic, value)
+        }
+    }
+
+    private fun handleControlData(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray
+    ) {
+        if (gatt !== mBluetoothGatt || characteristic.uuid.toString() != GlobalVar.CONTROL || value.isEmpty()) return
+        readFlag = true
+        resetQueueTimer = 2
+        BleFeatures.controls?.processData(value)
     }
 
     private val mLeScanCallback = object : ScanCallback() {
@@ -526,6 +642,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
 
     private fun openGatt(address: String): Boolean {
         val adapter = mBluetoothAdapter ?: return false
+        controlNotificationsEnabled = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
@@ -566,6 +683,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         connectionReadyRunnable = null
         GlobalVar.isBlueToothConnected = false
         GlobalVar.isMTUIncreased = false
+        controlNotificationsEnabled = false
         BleFeatures.connectionCallback?.onStateChange(false)
         BleFeatures.resetSavedValues()
         readScheduler?.shutdownNow()
@@ -617,6 +735,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         mBluetoothGatt?.let { closeGatt(it) }
         GlobalVar.isBlueToothConnected = false
         GlobalVar.isMTUIncreased = false
+        controlNotificationsEnabled = false
         BleFeatures.connectionCallback?.onStateChange(false)
         BleFeatures.resetSavedValues()
         readScheduler?.shutdownNow()
@@ -651,8 +770,10 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         readScheduler = Executors.newSingleThreadScheduledExecutor()
         readScheduler?.scheduleAtFixedRate({
             if (GlobalVar.isBlueToothConnected && GlobalVar.CONTROL_CHAR != null && GlobalVar.isMTUIncreased) {
-                readFlag = false
-                readCharacteristic(GlobalVar.CONTROL_CHAR!!)
+                if (!controlNotificationsEnabled) {
+                    readFlag = false
+                    readCharacteristic(GlobalVar.CONTROL_CHAR!!)
+                }
 
                 // Regular periodic status update
                 sendStatusUpdate()
@@ -675,6 +796,40 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
                 }
             }
         }, 0, 1500, TimeUnit.MILLISECONDS)
+    }
+
+    private fun enableControlNotifications(gatt: BluetoothGatt) {
+        val characteristic = GlobalVar.CONTROL_CHAR ?: return
+        val cccdValue = when {
+            characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ->
+                BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0 ->
+                BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            else -> {
+                Timber.w("CONTROL characteristic does not support notifications; using periodic reads")
+                return
+            }
+        }
+        val descriptor = characteristic.getDescriptor(CLIENT_CHARACTERISTIC_CONFIG)
+        if (descriptor == null) {
+            Timber.w("CONTROL CCCD is missing; using periodic reads")
+            return
+        }
+        if (!gatt.setCharacteristicNotification(characteristic, true)) {
+            Timber.w("Unable to enable local CONTROL notifications; using periodic reads")
+            return
+        }
+
+        controlNotificationsEnabled = false
+        synchronized(gattOpQueue) {
+            if (gattOpQueue.none {
+                    it.type == OpType.DESCRIPTOR && it.descriptor?.uuid == descriptor.uuid
+                }
+            ) {
+                gattOpQueue.add(BleOp(OpType.DESCRIPTOR, characteristic, cccdValue, descriptor))
+            }
+        }
+        processNextOp(gatt)
     }
 
     // Unused legacy methods - redirected to unified queue
@@ -712,6 +867,7 @@ class BleService : Service(), IPhoneState, NavigationCallback, MusicCallback {
         } else {
             GlobalVar.isBlueToothConnected = false
             GlobalVar.isMTUIncreased = false
+            controlNotificationsEnabled = false
             if (shouldConnect) scheduleReconnect("Bluetooth transport disconnected")
         }
     }

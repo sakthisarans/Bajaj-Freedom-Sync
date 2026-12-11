@@ -24,7 +24,7 @@ class MediaSessionListener(private val context: Context, private val musicCallba
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     
     private val mSessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-        controllers?.firstOrNull()?.let { setupMediaController(it) } ?: musicCallback.onCurrentSessionDestroyed()
+        updateController(controllers)
     }
 
     private val mCallback = object : MediaController.Callback() {
@@ -49,9 +49,8 @@ class MediaSessionListener(private val context: Context, private val musicCallba
         }
 
         override fun onSessionDestroyed() {
-            stopTimer()
-            musicCallback.onCurrentSessionDestroyed()
             mController = null
+            musicCallback.onCurrentSessionDestroyed()
         }
     }
 
@@ -65,9 +64,9 @@ class MediaSessionListener(private val context: Context, private val musicCallba
             val isEnabled = isEnabled(ctx)
             Timber.d("MediaSessionListener isEnabled: $isEnabled")
             mMediaSessionManager?.addOnActiveSessionsChangedListener(mSessionsChangedListener, component)
-            val sessions = mMediaSessionManager?.getActiveSessions(component)
+            val sessions = activeSessions()
             Timber.d("Active sessions found: ${sessions?.size ?: 0}")
-            sessions?.firstOrNull()?.let { setupMediaController(it) }
+            updateController(sessions)
             startScheduler()
         } catch (e: Exception) {
             Timber.e(e, "Error starting MediaSessionListener")
@@ -77,10 +76,12 @@ class MediaSessionListener(private val context: Context, private val musicCallba
     fun onStop() {
         mMediaSessionManager?.removeOnActiveSessionsChangedListener(mSessionsChangedListener)
         stopTimer()
+        mController?.unregisterCallback(mCallback)
+        mController = null
     }
 
     private fun setupMediaController(controller: MediaController) {
-        if (mController?.packageName == controller.packageName) return
+        if (mController?.sessionToken == controller.sessionToken) return
         
         mController?.unregisterCallback(mCallback)
         mController = controller
@@ -89,6 +90,46 @@ class MediaSessionListener(private val context: Context, private val musicCallba
         musicCallback.onSessionReady(controller.packageName)
         mCallback.onPlaybackStateChanged(controller.playbackState)
         mCallback.onMetadataChanged(controller.metadata)
+    }
+
+    private fun updateController(controllers: List<MediaController>?) {
+        val selected = selectMusicController(controllers.orEmpty())
+        if (selected != null) {
+            setupMediaController(selected)
+        } else if (mController != null) {
+            mController?.unregisterCallback(mCallback)
+            mController = null
+            musicCallback.onCurrentSessionDestroyed()
+        }
+    }
+
+    private fun selectMusicController(controllers: List<MediaController>): MediaController? {
+        val candidates = controllers.filterNot {
+            it.packageName == GOOGLE_MAPS_PACKAGE || it.packageName == context.packageName
+        }
+        return candidates.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: candidates.firstOrNull(::hasTrackMetadata)
+            ?: candidates.firstOrNull(::supportsPlayback)
+    }
+
+    private fun hasTrackMetadata(controller: MediaController): Boolean {
+        val metadata = controller.metadata ?: return false
+        return !metadata.getString(android.media.MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() ||
+            !metadata.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).isNullOrBlank()
+    }
+
+    private fun supportsPlayback(controller: MediaController): Boolean {
+        val actions = controller.playbackState?.actions ?: return false
+        val playbackActions = PlaybackState.ACTION_PLAY or
+            PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE
+        return (actions and playbackActions) != 0L
+    }
+
+    private fun activeSessions(): List<MediaController>? {
+        val component = ComponentName(context, NotificationService::class.java)
+        return mMediaSessionManager?.getActiveSessions(component)
     }
 
     private fun startScheduler() {
@@ -126,6 +167,8 @@ class MediaSessionListener(private val context: Context, private val musicCallba
     }
 
     companion object {
+        private const val GOOGLE_MAPS_PACKAGE = "com.google.android.apps.maps"
+
         fun isEnabled(context: Context): Boolean {
             val enabledPackages = android.provider.Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
             return enabledPackages?.contains(context.packageName) == true

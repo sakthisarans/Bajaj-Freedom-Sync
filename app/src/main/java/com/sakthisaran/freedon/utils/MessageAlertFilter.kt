@@ -3,6 +3,7 @@ package com.sakthisaran.freedon.utils
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 object MessageAlertFilter {
     private const val PREFERENCES = "message_alerts"
@@ -68,13 +69,20 @@ object MessageAlertFilter {
         val sender = senderNumber.filter(Char::isDigit)
         val configuredContacts = configuredContacts(context)
         if (configuredContacts.isEmpty()) return true
-        val configured = configuredContacts.flatMap(Contact::numbers)
-        if (sender.isNotEmpty()) return configured.any { matches(it.filter(Char::isDigit), sender) }
-
-        val normalizedName = senderName.trim()
-        return normalizedName.isNotEmpty() &&
-            configuredContacts.any { it.name.trim().equals(normalizedName, ignoreCase = true) }
+        val numberMatches = sender.isNotEmpty() && configuredContacts
+            .flatMap(Contact::numbers)
+            .any { matches(it.filter(Char::isDigit), sender) }
+        val normalizedName = normalizeName(senderName)
+        val nameMatches = normalizedName.isNotEmpty() &&
+            configuredContacts.any { normalizeName(it.name) == normalizedName }
+        return numberMatches || nameMatches
     }
+
+    private fun normalizeName(value: String): String =
+        value.trim()
+            .replace(Regex("""\s*\(\d+\s+(?:new\s+)?messages?\)\s*$""", RegexOption.IGNORE_CASE), "")
+            .lowercase(Locale.ROOT)
+            .filter(Char::isLetterOrDigit)
 
     private fun matches(configured: String, sender: String): Boolean {
         if (configured.isEmpty()) return false
